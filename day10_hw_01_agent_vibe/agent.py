@@ -60,7 +60,7 @@ def create_schedule_agent():
     )
 
 
-def run_agent(question: str):
-    """Run one user question and return the agent's messages and tool trace."""
+def run_agent(messages):
+    """Run the agent with conversation messages and return its updated state."""
     agent = create_schedule_agent()
-    return agent.invoke({"messages": [{"role": "user", "content": question}]})
+    return agent.invoke({"messages": messages})
