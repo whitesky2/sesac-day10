@@ -378,3 +378,10 @@ def get_video_details(video_id: str) -> str:
         f"좋아요 수: {like_count}\n"
         f"영상 길이(ISO 8601): {duration}"
     )
+
+
+@tool
+def get_today() -> str:
+    """Return today's date in Korea; use it to interpret relative dates."""
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()
+    return f"오늘 날짜(Asia/Seoul): {today.isoformat()}"
