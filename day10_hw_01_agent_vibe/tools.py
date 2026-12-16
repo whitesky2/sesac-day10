@@ -23,6 +23,7 @@ for parent in Path(__file__).resolve().parents:
 SPECIAL_DAYS_URL = (
     "http://apis.data.go.kr/B090041/openapi/service/SpcdeInfoService"
 )
+YOUTUBE_API_URL = "https://www.googleapis.com/youtube/v3"
 TODOS_DB_PATH = Path(__file__).resolve().parent / "todos.db"
 
 
@@ -36,6 +37,40 @@ def _ensure_todo_table(connection: sqlite3.Connection) -> None:
         )
         """
     )
+
+
+def _youtube_request(endpoint: str, params: dict[str, str]) -> tuple[dict | None, str | None]:
+    api_key = os.getenv("YOUTUBE_API_KEY")
+    if not api_key:
+        return None, "YOUTUBE_API_KEY를 찾을 수 없습니다. .env 설정을 확인해 주세요."
+
+    try:
+        response = requests.get(
+            f"{YOUTUBE_API_URL}/{endpoint}",
+            params={**params, "key": api_key},
+            timeout=15,
+        )
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return None, "YouTube API에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요."
+
+    if not isinstance(payload, dict):
+        return None, "YouTube API에서 올바른 응답을 받지 못했습니다."
+
+    if not response.ok:
+        error = payload.get("error", {})
+        errors = error.get("errors", []) if isinstance(error, dict) else []
+        reason = errors[0].get("reason") if errors and isinstance(errors[0], dict) else None
+        if reason in {
+            "quotaExceeded",
+            "dailyLimitExceeded",
+            "rateLimitExceeded",
+            "userRateLimitExceeded",
+        }:
+            return None, "YouTube API 할당량을 초과했습니다. 나중에 다시 시도해 주세요."
+        return None, "YouTube API 요청에 실패했습니다. 요청 정보와 API 키를 확인해 주세요."
+
+    return payload, None
 
 
 class SpecialDaysInput(BaseModel):
@@ -239,3 +274,107 @@ def list_todos(on_date: str | None = None) -> str:
         f"{row['id']}. {row['due_date']} - {row['content']}" for row in rows
     )
     return "\n".join(lines)
+
+
+class SearchVideosInput(BaseModel):
+    """Arguments for searching YouTube videos."""
+
+    query: str = Field(description="검색할 YouTube 영상 주제나 검색어")
+
+
+@tool(args_schema=SearchVideosInput)
+def search_videos(query: str) -> str:
+    """Search YouTube videos by topic and return their titles, channels, IDs, and URLs."""
+    if not query.strip():
+        return "검색어를 입력해 주세요."
+
+    payload, error = _youtube_request(
+        "search",
+        {
+            "part": "snippet",
+            "q": query.strip(),
+            "type": "video",
+            "maxResults": "5",
+            "regionCode": "KR",
+            "relevanceLanguage": "ko",
+        },
+    )
+    if error:
+        return error
+
+    items = payload.get("items", [])
+    if not isinstance(items, list) or not items:
+        return f"'{query}' 검색 결과가 없습니다."
+
+    lines = [f"'{query}' YouTube 검색 결과:"]
+    result_number = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        video_id = item.get("id", {}).get("videoId")
+        snippet = item.get("snippet", {})
+        if not video_id or not isinstance(snippet, dict):
+            continue
+        result_number += 1
+        title = snippet.get("title", "제목 없음")
+        channel = snippet.get("channelTitle", "채널 정보 없음")
+        published_at = snippet.get("publishedAt", "게시일 정보 없음")
+        video_url = f"https://www.youtube.com/watch?v={video_id}"
+        lines.append(
+            f"{result_number}. {title}\n"
+            f"   채널: {channel}\n"
+            f"   영상 ID: {video_id}\n"
+            f"   주소: {video_url}\n"
+            f"   게시 시각: {published_at}"
+        )
+
+    if result_number == 0:
+        return f"'{query}' 검색 결과에서 영상 정보를 찾지 못했습니다."
+    return "\n".join(lines)
+
+
+class VideoDetailsInput(BaseModel):
+    """Argument for retrieving details about one YouTube video."""
+
+    video_id: str = Field(description="YouTube 검색 결과에 있는 영상 ID")
+
+
+@tool(args_schema=VideoDetailsInput)
+def get_video_details(video_id: str) -> str:
+    """Get a YouTube video's view count, like count, and duration by its video ID."""
+    if not video_id.strip():
+        return "영상 ID를 입력해 주세요."
+
+    payload, error = _youtube_request(
+        "videos",
+        {
+            "part": "snippet,statistics,contentDetails",
+            "id": video_id.strip(),
+        },
+    )
+    if error:
+        return error
+
+    items = payload.get("items", [])
+    if not isinstance(items, list) or not items:
+        return f"영상 ID '{video_id}'의 상세 정보를 찾지 못했습니다. 영상이 삭제되었거나 비공개일 수 있습니다."
+
+    video = items[0]
+    snippet = video.get("snippet", {})
+    statistics = video.get("statistics", {})
+    content_details = video.get("contentDetails", {})
+    if not all(isinstance(part, dict) for part in (snippet, statistics, content_details)):
+        return f"영상 ID '{video_id}'의 상세 정보가 올바른 형식이 아닙니다."
+
+    title = snippet.get("title", "제목 정보 없음")
+    channel = snippet.get("channelTitle", "채널 정보 없음")
+    view_count = statistics.get("viewCount", "제공되지 않음")
+    like_count = statistics.get("likeCount", "제공되지 않음")
+    duration = content_details.get("duration", "제공되지 않음")
+    return (
+        f"제목: {title}\n"
+        f"채널: {channel}\n"
+        f"조회수: {view_count}\n"
+        f"좋아요 수: {like_count}\n"
+        f"영상 길이(ISO 8601): {duration}"
+    )
